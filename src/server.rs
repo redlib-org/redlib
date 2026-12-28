@@ -320,10 +320,11 @@ impl Server {
 
 					// Catch robots.txt-disrespecful bots who still identify themselves
 					// Typically justified as "human triggered" actions.
-					if match config::get_setting("REDLIB_ROBOTS_DISABLE_INDEXING") {
-						Some(val) => val == "on",
-						None => false,
-					} {
+					if req.uri().path() != "/robots.txt"
+						&& match config::get_setting("REDLIB_ROBOTS_DISABLE_INDEXING") {
+							Some(val) => val == "on",
+							None => false,
+						} {
 						if let Some(user_agent) = req_headers.get("user-agent") {
 							if let Ok(user_agent_str) = user_agent.to_str() {
 								for banned in BANNED_USER_AGENTS {
