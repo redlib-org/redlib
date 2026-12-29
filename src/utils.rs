@@ -7,7 +7,6 @@ use askama::Template;
 use cookie::Cookie;
 use hyper::{Body, Request, Response};
 use libflate::deflate::{Decoder, Encoder};
-use log::error;
 use regex::Regex;
 use revision::revisioned;
 use rust_embed::RustEmbed;
@@ -1312,7 +1311,7 @@ pub fn redirect(path: &str) -> Response<Body> {
 
 /// Renders a generic error landing page.
 pub async fn error(req: Request<Body>, msg: &str) -> Result<Response<Body>, String> {
-	error!("Error page rendered: {}", msg.split('|').next().unwrap_or_default());
+	// The message and URL belong only in the response. Both can contain private request data.
 	let url = req.uri().to_string();
 	let body = ErrorTemplate {
 		msg: msg.to_string(),
@@ -1446,6 +1445,28 @@ pub fn to_absolute_url(relative_path: &str) -> String {
 #[cfg(test)]
 mod tests {
 	use super::{deflate_compress, deflate_decompress, format_num, format_url, render_bullet_lists, rewrite_emotes, rewrite_urls, url_path_basename, Post, Preferences};
+
+	#[test]
+	fn privacy_error_page() {
+		use hyper::{Body, Request};
+
+		let logs = crate::test_log::capture(|| {
+			futures_lite::future::block_on(async {
+				for msg in ["r/hidden has been banned from Reddit", "u/person is unavailable", "request failed | /search?q=secret"] {
+					let req = Request::builder()
+						.uri("/r/hidden/comments/abc?q=secret")
+						.header("Cookie", "sid=private")
+						.body(Body::empty())
+						.unwrap();
+					let response = super::error(req, msg).await.unwrap();
+					assert_eq!(response.status(), 404);
+					let body = hyper::body::to_bytes(response).await.unwrap();
+					assert!(std::str::from_utf8(&body).unwrap().contains(&format!("<h1>{msg}</h1>")));
+				}
+			});
+		});
+		assert!(logs.is_empty(), "{logs:?}");
+	}
 
 	#[test]
 	fn format_num_works() {

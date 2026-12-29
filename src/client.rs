@@ -402,6 +402,10 @@ fn comments_logical_path(path: &str) -> String {
 	format!("/r/{subreddit}/comments/{tail}")
 }
 
+fn log_invalid_response(status: wreq::StatusCode, e: &serde_json::Error) {
+	error!("Got an invalid response from reddit ({:?}). Status code: {status}", e.classify());
+}
+
 /// Make a request to a Reddit API and parse the JSON response
 #[cached(size = 100, time = 30, result = true)]
 pub async fn json(path: String, quarantine: bool) -> Result<Value, String> {
@@ -509,7 +513,7 @@ pub async fn json(path: String, quarantine: bool) -> Result<Value, String> {
 							}
 						}
 						Err(e) => {
-							error!("Got an invalid response from reddit {e}. Status code: {status}");
+							log_invalid_response(status, &e);
 							if status.is_server_error() {
 								Err("Reddit is having issues, check if there's an outage".to_string())
 							} else {
@@ -593,6 +597,16 @@ impl IntoHyperResponse for WreqResponse {
 mod tests {
 	use super::*;
 	use {crate::config::get_setting, sealed_test::prelude::*};
+
+	#[test]
+	fn privacy_invalid_response() {
+		let err = serde_json::Error::io(std::io::Error::other("https://example.org/user/private?q=term"));
+		let status = wreq::StatusCode::BAD_GATEWAY;
+		let logs = crate::test_log::capture(|| log_invalid_response(status, &err));
+		assert_eq!(logs.len(), 1);
+		assert!(logs[0].contains(status.as_str()));
+		assert!(!logs[0].contains("private"), "{logs:?}");
+	}
 
 	const POPULAR_URL: &str = "/r/popular/hot.json?&raw_json=1&geo_filter=GLOBAL";
 
