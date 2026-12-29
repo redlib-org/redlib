@@ -83,14 +83,7 @@ impl Oauth {
 					return oauth;
 				}
 				Ok(Err(e)) => {
-					error!(
-						"[⛔] Failed to create OAuth client: {}. Retrying in 5 seconds...",
-						match e {
-							AuthError::Wreq(error) => error.to_string(),
-							AuthError::SerdeDeserialize(error) => error.to_string(),
-							AuthError::Field((value, error)) => format!("{error}\n{value}"),
-						}
-					);
+					log_auth_failure(e);
 				}
 				Err(_) => {
 					error!("[⛔] Failed to create OAuth client before timeout. Retrying in 5 seconds...");
@@ -143,6 +136,19 @@ enum AuthError {
 	Wreq(wreq::Error),
 	SerdeDeserialize(serde_json::Error),
 	Field((serde_json::Value, &'static str)),
+}
+
+fn log_auth_failure(e: AuthError) {
+	error!(
+		"[⛔] Failed to create OAuth client: {}. Retrying in 5 seconds...",
+		match e {
+			AuthError::Wreq(error) if error.is_timeout() => "request timed out".into(),
+			AuthError::Wreq(error) if error.is_connect() => "connection failed".into(),
+			AuthError::Wreq(error) => error.status().map_or_else(|| "request failed".to_string(), |status| format!("HTTP {status}")),
+			AuthError::SerdeDeserialize(error) => format!("invalid JSON ({:?})", error.classify()),
+			AuthError::Field((_, field)) => format!("missing or invalid {field}"),
+		}
+	);
 }
 
 impl From<wreq::Error> for AuthError {
@@ -472,6 +478,25 @@ fn choose<T: Copy>(list: &[T]) -> T {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn privacy_oauth_failure() {
+		let response = json!({"access_token": "private-token", "cookie": "sid=secret"});
+		let request = wreq::Client::new()
+			.get("invalid uri")
+			.build()
+			.unwrap_err()
+			.with_uri("https://example.org/?secret".parse().unwrap());
+		let decode = serde_json::Error::io(std::io::Error::other("secret"));
+		let logs = crate::test_log::capture(|| {
+			log_auth_failure(AuthError::Field((response, "expires_in")));
+			log_auth_failure(request.into());
+			log_auth_failure(decode.into());
+		});
+		assert_eq!(logs.len(), 3);
+		assert!(logs[0].contains("expires_in"));
+		assert!(logs.iter().all(|line| !line.contains("private-token") && !line.contains("secret")), "{logs:?}");
+	}
 
 	#[tokio::test(flavor = "multi_thread")]
 	async fn test_mobile_spoof_backend() {
